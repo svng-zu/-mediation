@@ -1,0 +1,311 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum Role {
+  USER
+  ADMIN
+}
+
+enum Tier {
+  ONLINE  // 1층: 온라인 자산양수도 (경매·에스크로 허용)
+  OFFLINE // 2층: 오프라인 점포 (리스팅·검증·문의만)
+  EQUITY  // 3층: 법인 지분 (익명 티저 + 자문사 연결만)
+}
+
+enum SaleType {
+  FIXED   // 가격 정해서 판매
+  AUCTION // 경매 (ONLINE 전용)
+  OFFER   // 가격 제안 받기 (OFFLINE)
+  ADVISOR // 자문사 연결 (EQUITY)
+}
+
+enum ListingStatus {
+  PENDING  // 검수 대기
+  REJECTED
+  LIVE
+  ENDED    // 경매 마감(유찰)
+  IN_DEAL  // 거래 진행 중
+  SOLD
+  HIDDEN   // 신고·관리자 숨김
+}
+
+model User {
+  id              String    @id @default(cuid())
+  email           String    @unique
+  passwordHash    String
+  name            String
+  phone           String?
+  phoneVerifiedAt DateTime?
+  phoneCode       String?
+  phoneCodeAt     DateTime?
+  role            Role      @default(USER)
+  bizNo           String?
+  bizName         String?
+  bizStatus       String? // PENDING | VERIFIED | REJECTED
+  suspended       Boolean   @default(false)
+  agreedTermsAt   DateTime
+  createdAt       DateTime  @default(now())
+
+  listings      Listing[]       @relation("seller")
+  bids          Bid[]
+  ndas          Nda[]
+  watches       Watch[]
+  deposits      AuctionDeposit[]
+  related       RelatedParty[]
+  buyerThreads  Thread[]        @relation("buyer")
+  sellerThreads Thread[]        @relation("seller")
+  messages      Message[]
+  buyerDeals    Deal[]          @relation("dealBuyer")
+  sellerDeals   Deal[]          @relation("dealSeller")
+  reports       Report[]
+}
+
+// 판매자가 신고한 특수관계인 (해당 판매자의 경매에 입찰 불가)
+model RelatedParty {
+  id        String   @id @default(cuid())
+  sellerId  String
+  seller    User     @relation(fields: [sellerId], references: [id], onDelete: Cascade)
+  email     String
+  relation  String
+  createdAt DateTime @default(now())
+
+  @@unique([sellerId, email])
+}
+
+model Listing {
+  id           String        @id @default(cuid())
+  sellerId     String
+  seller       User          @relation("seller", fields: [sellerId], references: [id])
+  tier         Tier
+  category     String
+  saleType     SaleType
+  status       ListingStatus @default(PENDING)
+  rejectReason String?
+  verified     Boolean       @default(false) // 매출 확인 배지
+
+  // 공개(티저) 정보
+  title      String
+  tagline    String
+  region     String?
+  price      Int? // 만원
+  nego       Boolean @default(false)
+  revenue    Int     @default(0)
+  profit     Int     @default(0)
+  users      Int     @default(0)
+  since      Int?
+  team       Int?
+  publicInfo Json    @default("{}") // 유형별 공개 항목
+
+  // NDA 후 공개 정보
+  privateInfo Json @default("{}")
+  description String
+
+  // 경매
+  startPrice     Int?
+  minInc         Int?
+  buyNow         Int?
+  reserve        Int?
+  reserveVisible Boolean   @default(false)
+  depositAmount  Int?
+  endsAt         DateTime?
+  currentBid     Int       @default(0)
+  bidCount       Int       @default(0)
+  highBidderId   String?
+  finalizedAt    DateTime?
+
+  hasCustomerData Boolean @default(false)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  files    FileAsset[]
+  ndas     Nda[]
+  bids     Bid[]
+  watches  Watch[]
+  deposits AuctionDeposit[]
+  threads  Thread[]
+  deals    Deal[]
+  reports  Report[]
+
+  @@index([status, tier])
+}
+
+model FileAsset {
+  id        String   @id @default(cuid())
+  listingId String?
+  listing   Listing? @relation(fields: [listingId], references: [id], onDelete: Cascade)
+  dealId    String?
+  ownerId   String
+  kind      String // PHOTO | PROOF | DEAL
+  name      String
+  mime      String
+  size      Int
+  data      Bytes
+  createdAt DateTime @default(now())
+}
+
+model Nda {
+  id        String   @id @default(cuid())
+  listingId String
+  listing   Listing  @relation(fields: [listingId], references: [id], onDelete: Cascade)
+  userId    String
+  user      User     @relation(fields: [userId], references: [id])
+  ip        String?
+  agreedAt  DateTime @default(now())
+
+  @@unique([listingId, userId])
+}
+
+model Watch {
+  userId    String
+  listingId String
+  user      User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  listing   Listing @relation(fields: [listingId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+
+  @@id([userId, listingId])
+}
+
+model Bid {
+  id        String   @id @default(cuid())
+  listingId String
+  listing   Listing  @relation(fields: [listingId], references: [id], onDelete: Cascade)
+  userId    String
+  user      User     @relation(fields: [userId], references: [id])
+  amount    Int
+  ip        String?
+  createdAt DateTime @default(now())
+
+  @@index([listingId, amount])
+}
+
+// 입찰보증금: 결제 대행사(PG)가 보관, 넘김 계좌를 거치지 않음
+model AuctionDeposit {
+  id         String    @id @default(cuid())
+  listingId  String
+  listing    Listing   @relation(fields: [listingId], references: [id], onDelete: Cascade)
+  userId     String
+  user       User      @relation(fields: [userId], references: [id])
+  amount     Int // 만원
+  status     String // PENDING | HELD | REFUNDED | FORFEITED | APPLIED
+  orderId    String    @unique
+  paymentKey String?
+  createdAt  DateTime  @default(now())
+  settledAt  DateTime?
+
+  @@unique([listingId, userId])
+}
+
+model Thread {
+  id        String    @id @default(cuid())
+  listingId String
+  listing   Listing   @relation(fields: [listingId], references: [id], onDelete: Cascade)
+  buyerId   String
+  buyer     User      @relation("buyer", fields: [buyerId], references: [id])
+  sellerId  String
+  seller    User      @relation("seller", fields: [sellerId], references: [id])
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  messages  Message[]
+
+  @@unique([listingId, buyerId])
+}
+
+model Message {
+  id        String   @id @default(cuid())
+  threadId  String
+  thread    Thread   @relation(fields: [threadId], references: [id], onDelete: Cascade)
+  senderId  String
+  sender    User     @relation(fields: [senderId], references: [id])
+  body      String
+  flagged   Boolean  @default(false)
+  readAt    DateTime?
+  createdAt DateTime @default(now())
+}
+
+enum DealStatus {
+  AWAITING_PAYMENT // 매수자 에스크로 입금 대기
+  FUNDED           // PG 보관 중, 판매자 이전 시작
+  INSPECTING       // 판매자 이전 완료, 매수자 검수 중
+  RELEASED         // 판매자 지급 완료
+  CANCELLED
+  DISPUTED
+}
+
+model Deal {
+  id                 String     @id @default(cuid())
+  listingId          String
+  listing            Listing    @relation(fields: [listingId], references: [id])
+  buyerId            String
+  buyer              User       @relation("dealBuyer", fields: [buyerId], references: [id])
+  sellerId           String
+  seller             User       @relation("dealSeller", fields: [sellerId], references: [id])
+  source             String // AUCTION | BUY_NOW | FIXED
+  price              Int // 만원
+  feeRate            Float
+  feeAmount          Int // 만원
+  escrowFee          Int // 만원, 매도·매수 5:5
+  contractType       String? // ASSET | BUSINESS
+  status             DealStatus @default(AWAITING_PAYMENT)
+  dueDiligenceEndsAt DateTime
+  orderId            String     @unique
+  paymentKey         String?
+  fundedAt           DateTime?
+  sellerDoneAt       DateTime?
+  buyerApprovedAt    DateTime?
+  releasedAt         DateTime?
+  cancelReason       String?
+  createdAt          DateTime   @default(now())
+  tasks              DealTask[]
+  disputes           Dispute[]
+}
+
+model DealTask {
+  id     String    @id @default(cuid())
+  dealId String
+  deal   Deal      @relation(fields: [dealId], references: [id], onDelete: Cascade)
+  order  Int
+  label  String
+  owner  String // SELLER | BUYER
+  note   String?
+  doneAt DateTime?
+}
+
+model Dispute {
+  id         String   @id @default(cuid())
+  dealId     String
+  deal       Deal     @relation(fields: [dealId], references: [id], onDelete: Cascade)
+  openedById String
+  reason     String
+  status     String   @default("OPEN") // OPEN | RESOLVED_RELEASE | RESOLVED_REFUND
+  resolution String?
+  createdAt  DateTime @default(now())
+}
+
+model Report {
+  id         String   @id @default(cuid())
+  listingId  String
+  listing    Listing  @relation(fields: [listingId], references: [id], onDelete: Cascade)
+  reporterId String
+  reporter   User     @relation(fields: [reporterId], references: [id])
+  reason     String
+  status     String   @default("OPEN")
+  createdAt  DateTime @default(now())
+}
+
+model AuditLog {
+  id        String   @id @default(cuid())
+  userId    String?
+  action    String
+  target    String?
+  meta      Json     @default("{}")
+  ip        String?
+  createdAt DateTime @default(now())
+
+  @@index([target])
+}
